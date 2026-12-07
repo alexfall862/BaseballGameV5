@@ -25,6 +25,156 @@ def player_list_ref(players):
     return [player_ref(p) for p in players if p is not None]
 
 
+# ============================================================================
+# REPLAY OUTPUT (Play_Events / Runner_Moves / Play_Timing / Viz)
+#
+# Extra play-by-play fields for the API's visual replay. OUTPUT ONLY. They are
+# built from state the engine already holds, after the action is resolved.
+# Rules for anything in this section:
+#   - never call `random` (an extra draw shifts every later outcome in a
+#     seeded game),
+#   - never change game state,
+#   - never raise (a failure returns None for that field).
+# ============================================================================
+
+def _replay_runner_moves(action):
+    """
+    Where each runner started and ended on this action.
+
+    One entry per runner on base before the action, plus the batter when the
+    plate appearance ended on it. `from` is 0 (batter) or 1-3. `to` is 1-3,
+    4 for scored, or None when the runner is no longer on the bases.
+
+    `out` is exact for balls in play (taken from the fielding play's own
+    record). Off a ball in play, a runner who left the bases is out only as
+    far as the outs recorded on the action allow, the batter and the target
+    of a steal / pickoff first.
+
+    `dropped` marks a runner who is neither out, on base nor scored. The
+    engine does this in two places: a batter who had not reached first when a
+    fielding play ended is left off the bases, and a steal of a base that is
+    already occupied overwrites the runner who was there.
+    """
+    try:
+        game = action.game
+
+        # Balls in play: which runners the fielding play itself put out.
+        outs_known = None
+        fielding_obj = getattr(action, '_fielding_obj', None)
+        if fielding_obj is not None and game.is_inplay:
+            play_state = getattr(fielding_obj, 'play_state', None)
+            if play_state is not None:
+                outs_known = {id(r.player) for r in play_state.runners if r.is_out}
+        scored = list(game.current_runners_home) + list(getattr(game, 'wp_scored', []) or [])
+        starters = [(action.pre_r1, 1), (action.pre_r2, 2), (action.pre_r3, 3)]
+        if game.ab_over and not game.skip_bool:
+            starters.insert(0, (game.battingteam.currentbatter, 0))
+
+        # Off a ball in play: the outs recorded on this action, spent on the
+        # batter first, then the runner a steal / pickoff was aimed at.
+        out_budget = game.outcount if outs_known is None else 0
+        attempt_ids = {a.get("runner_id") for a in (getattr(action, 'baserun_attempts', None) or [])}
+        starters.sort(key=lambda rs: (0 if rs[1] == 0 else
+                                      1 if getattr(rs[0], 'id', None) in attempt_ids else 2))
+
+        moves = []
+        for runner, start in starters:
+            if runner is None:
+                continue
+            if runner is game.on_firstbase:
+                end = 1
+            elif runner is game.on_secondbase:
+                end = 2
+            elif runner is game.on_thirdbase:
+                end = 3
+            elif any(runner is s for s in scored):
+                end = 4
+            else:
+                end = None
+            if end is not None:
+                is_out = False
+            elif outs_known is not None:
+                is_out = id(runner) in outs_known
+            elif out_budget > 0:
+                is_out = True
+                out_budget -= 1
+            else:
+                is_out = False
+            move = {
+                "runner_id": getattr(runner, 'id', None),
+                "from": start,
+                "to": end,
+                "out": is_out,
+                "scored": end == 4,
+            }
+            if end is None and not is_out:
+                move["dropped"] = True
+            moves.append(move)
+        moves.sort(key=lambda m: m["from"])
+        return moves
+    except Exception:
+        return None
+
+
+def _replay_play_events(action):
+    """
+    Structured steps of the play: the fielding sequence for a ball in play
+    (recorded by defense.fielding), or the attempt for a steal / pickoff
+    (recorded by Steals). None for an ordinary pitch.
+    """
+    try:
+        fielding_obj = getattr(action, '_fielding_obj', None)
+        if fielding_obj is not None and action.game.is_inplay:
+            return list(getattr(fielding_obj, 'play_events', []) or [])
+
+        attempts = getattr(action, 'baserun_attempts', None)
+        if attempts and (action.game.is_pickoff or action.game.is_stealattempt):
+            # An attempt normally replaces the pitch (skip_bool). In the rare
+            # case where the engine goes on to throw a pitch in the same
+            # action, the outcome belongs to the pitch, not the attempt.
+            result = None
+            if action.game.skip_bool and action.defensiveoutcome is not None:
+                result = action.defensiveoutcome[3]
+            return [dict(a, seq=i, type=a.get("kind"), result=result)
+                    for i, a in enumerate(attempts)]
+        return None
+    except Exception:
+        return None
+
+
+def _replay_play_timing(action):
+    try:
+        fielding_obj = getattr(action, '_fielding_obj', None)
+        if fielding_obj is not None and action.game.is_inplay:
+            return getattr(fielding_obj, 'play_timing', None)
+        return None
+    except Exception:
+        return None
+
+
+def _replay_viz(action, interaction_data):
+    """
+    The few values the replay needs to draw a pitch and derive display stats.
+    Contains effective ratings: the API keeps this server-side.
+    """
+    try:
+        game = action.game
+        batter = game.battingteam.currentbatter
+        pitcher = game.pitchingteam.currentpitcher
+        viz = {
+            "batter_speed": getattr(batter, 'speed', None),
+            "pitcher_energy": getattr(pitcher, 'energy', None),
+        }
+        if interaction_data:
+            for key in ("final_location", "batter_hand", "pitcher_hand",
+                        "eff_pthrowpower", "eff_power", "eff_contact"):
+                viz[key] = interaction_data.get(key)
+        return {k: (round(v, 2) if isinstance(v, float) else v)
+                for k, v in viz.items() if v is not None}
+    except Exception:
+        return None
+
+
 class Action():
     counter = 0
     def __init__(self, game):
@@ -39,6 +189,10 @@ class Action():
         self.pre_r2 = game.on_secondbase
         self.pre_r3 = game.on_thirdbase
         self.pre_outs = game.currentouts
+
+        # Replay output: steal / pickoff attempts made on this action
+        # (filled by Steals, read by ActionPrint).
+        self.baserun_attempts = []
 
         Action.AttributeInjuryCheck(self)
         Action.PrePitch(self)
@@ -217,6 +371,11 @@ class Action():
             "Is_DP": (self.pre_r1 is not None and self.pre_outs < 2 and self.game.air_or_ground == "ground" and self.game.outcount >= 2),
             "Is_TP_Opportunity": self.pre_r1 is not None and self.pre_r2 is not None and self.pre_outs == 0 and self.game.air_or_ground == "ground",
             "Is_TP": (self.pre_r1 is not None and self.pre_r2 is not None and self.pre_outs == 0 and self.game.air_or_ground == "ground" and self.game.outcount >= 3),
+            # Replay output (see REPLAY OUTPUT at the top of this file)
+            "Play_Events": _replay_play_events(self),
+            "Runner_Moves": _replay_runner_moves(self),
+            "Play_Timing": _replay_play_timing(self),
+            "Viz": _replay_viz(self, interaction_data),
         }
 
 
@@ -390,6 +549,9 @@ def WildPitchAdvancement(self):
     # R3 scores
     if self.game.on_thirdbase is not None:
         runner = self.game.on_thirdbase
+        # Replay output only: this run is scored directly, so it is not in
+        # current_runners_home. Remember who it was for Runner_Moves.
+        self.game.wp_scored = [runner]
         self.game.battingteam.score += 1
         stats.RunScorer(runner)
         if (runner.on_base_pitcher is not None and
@@ -436,6 +598,7 @@ def NextAction(self):
     self.game.current_runners_home = []
     self.game.is_wild_pitch = False
     self.game.wp_descriptions = []
+    self.game.wp_scored = []
   
 def NextAtBat(self):
     #print(self.game.ab_over)

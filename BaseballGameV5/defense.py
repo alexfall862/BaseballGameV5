@@ -792,6 +792,14 @@ class fielding():
         self.catch_probability = None  # Set in _is_out_play if applicable
         self.timing_diagnostics = None  # Set if ENABLE_TIMING_DIAGNOSTICS is True
 
+        # Replay output (read by Action.ActionPrint). OUTPUT ONLY: these record
+        # what the play did and must never feed back into it. Nothing that
+        # fills them may call `random` — an extra draw would shift every later
+        # outcome in a seeded game.
+        self.play_events = []
+        self.play_timing = None
+        self._play_clock = 0.0
+
         self.contacttype = self.gamestate.outcome[0]
         self.direction = self.gamestate.outcome[1]
 
@@ -807,9 +815,14 @@ class fielding():
 
         # Initialize play state with new decision tree system
         self.play_state = self._initialize_play_state()
+        # Where each runner started (0 = batter), for _settle_runners.
+        self._start_bases = {id(r): r.current_base for r in self.play_state.runners}
 
         # Process the play using decision tree
         self.batted_ball_outcome = self._process_play()
+
+        # Make sure no runner is lost before the bases are written back.
+        self._settle_runners()
 
         # Convert play state back to base_situation format for compatibility
         self.base_situation = self._build_base_situation()
@@ -825,6 +838,32 @@ class fielding():
             self.defensiveactions,
             self.timing_diagnostics  # New: timing data for tuning analysis
         )
+
+    # ------------------------------------------------------------------
+    # Replay output helpers (output only, no randomness)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fielder_ref(player, position=None):
+        if player is None:
+            return None
+        return {
+            "player_id": getattr(player, 'id', None),
+            "position": position or getattr(player, 'lineup', None),
+        }
+
+    def _record_event(self, etype, **fields):
+        """Append one structured step of the play. Never raises."""
+        try:
+            event = {"seq": len(self.play_events), "type": etype,
+                     "t": round(self._play_clock, 3)}
+            for key, value in fields.items():
+                if value is None:
+                    continue
+                event[key] = round(value, 3) if isinstance(value, float) else value
+            self.play_events.append(event)
+        except Exception:
+            pass
 
     def _initialize_play_state(self) -> PlayState:
         """Initialize PlayState from game state."""
@@ -1124,6 +1163,7 @@ class fielding():
         # Handle home runs immediately
         if self.depth == 'homerun':
             self._handle_homerun()
+            self._record_event("home_run")
             return 'homerun'
 
         # Create fielder state for primary fielder
@@ -1148,6 +1188,11 @@ class fielding():
             include_variance=True
         )
 
+        # Replay output: the timing the engine used for this ball in play.
+        self.play_timing = dict(field_components)
+        self.play_timing['field_time'] = round(total_time, 3)
+        self.play_timing['fielder_position'] = fielder_state.position
+
         # Determine if defense makes the play (applies to ALL contact types)
         is_out_attempt = self._is_out_play()
 
@@ -1161,6 +1206,12 @@ class fielding():
                 # Check for catching error only
                 error_on_play, d_action = Error_Catch(self, None, self.fieldingdefender)
                 self.defensiveactions.append(d_action)
+                self._play_clock = ball_time
+                self._record_event(
+                    "catch", fielder=self._fielder_ref(self.fieldingdefender),
+                    runner_id=getattr(self.gamestate.game.battingteam.currentbatter, 'id', None),
+                    result="error" if error_on_play else "out",
+                    error_kind="catch" if error_on_play else None)
             else:
                 # GROUND BALL - runners advance while ball is fielded
                 self._advance_non_batter_runners(total_time)
@@ -1172,6 +1223,25 @@ class fielding():
                 )
                 self.defensiveactions.append(d_action)
                 error_on_play = error_throw or error_catch
+
+                # Replay output. Error_Throw_Catch returns (catch error,
+                # throw error) in that order, so `error_throw` here is the
+                # receiver's catching error and `error_catch` the fielder's
+                # throwing error. throw_time is deterministic (no draw).
+                self._play_clock = total_time
+                self._record_event(
+                    "fielded", fielder=self._fielder_ref(self.fieldingdefender))
+                gb_throw_time = TimeCalculator.throw_time(
+                    fielder_state.position, 1,
+                    getattr(self.fieldingdefender, 'throwpower', 50))
+                self._record_event(
+                    "throw", fielder=self._fielder_ref(self.fieldingdefender),
+                    to_fielder=self._fielder_ref(first_baseman), base=1,
+                    runner_id=getattr(self.gamestate.game.battingteam.currentbatter, 'id', None),
+                    throw_time=float(gb_throw_time), is_force=True,
+                    result="error" if error_on_play else "out",
+                    error_kind=("throw" if error_catch else "catch") if error_on_play else None)
+                self._play_clock = total_time + gb_throw_time
 
             if error_on_play:
                 # Error - ball gets away, becomes a hit
@@ -1258,6 +1328,11 @@ class fielding():
             fielder_state.has_ball = True
             self.play_state.ball_holder = fielder_state
 
+            # Replay output: the ball is retrieved and ready to throw.
+            self._play_clock = total_time
+            self._record_event(
+                "fielded", fielder=self._fielder_ref(fielder_state.player, fielder_state.position))
+
             # Capture timing diagnostics BEFORE defense loop
             if fielding.ENABLE_TIMING_DIAGNOSTICS and batter_runner:
                 # Calculate what the throw-out timing would be
@@ -1319,6 +1394,10 @@ class fielding():
             # Run the defense loop for any throw plays on runners
             self._defense_loop()
 
+            # A batter who is not out must end up on a base, and two runners
+            # cannot share one; settle before reading where the batter is.
+            self._settle_runners()
+
             # Determine final outcome based on where batter ended up
             return self._determine_final_outcome()
 
@@ -1348,6 +1427,10 @@ class fielding():
                 self.defensiveactions.append(
                     f"{self.play_state.ball_holder.position} holds"
                 )
+                self._record_event(
+                    "hold", fielder=self._fielder_ref(
+                        self.play_state.ball_holder.player,
+                        self.play_state.ball_holder.position))
                 self.play_state.play_active = False
                 break
 
@@ -1418,9 +1501,23 @@ class fielding():
             covering_player
         )
 
+        # Replay output: who threw to whom. throw_time is deterministic.
+        ev_thrower = self._fielder_ref(
+            self.play_state.ball_holder.player, self.play_state.ball_holder.position)
+        ev_receiver = self._fielder_ref(covering_player, covering_pos)
+        ev_runner_id = getattr(target_runner, 'player_id', None)
+        ev_throw_time = float(TimeCalculator.throw_time(
+            self.play_state.ball_holder.position, target_base,
+            self.play_state.ball_holder.player.throwpower))
+
         if throw_error:
             self.errorlist.append(f"Throwing error by {self.play_state.ball_holder.position}")
             self.defensiveactions.append(throw_action)
+            self._record_event(
+                "throw", fielder=ev_thrower, to_fielder=ev_receiver, base=target_base,
+                runner_id=ev_runner_id, throw_time=ev_throw_time,
+                result="error", error_kind="throw")
+            self._play_clock += ev_throw_time
             return "error"
 
         # Check for catching error
@@ -1429,6 +1526,11 @@ class fielding():
 
         if catch_error:
             self.errorlist.append(f"Catching error by {covering_pos}")
+            self._record_event(
+                "throw", fielder=ev_thrower, to_fielder=ev_receiver, base=target_base,
+                runner_id=ev_runner_id, throw_time=ev_throw_time,
+                result="error", error_kind="catch")
+            self._play_clock += ev_throw_time
             return "error"
 
         # Calculate timing
@@ -1452,6 +1554,15 @@ class fielding():
             location=f"base_{target_base}"
         )
         self.fieldingdefender = covering_player
+
+        # Replay output: the race the engine just decided.
+        self._record_event(
+            "throw", fielder=ev_thrower, to_fielder=ev_receiver, base=target_base,
+            runner_id=ev_runner_id, throw_time=float(throw_time),
+            catch_time=float(catch_time), runner_time=float(runner_time),
+            is_force=bool(is_force),
+            result="out" if total_defense_time < runner_time else "safe")
+        self._play_clock += total_defense_time
 
         # Determine out or safe
         if total_defense_time < runner_time:
@@ -1557,6 +1668,62 @@ class fielding():
                         runner.progress += progress_made
                         runner.progress = min(runner.progress, 0.99)  # Don't complete base
                     time_remaining = 0
+
+    def _settle_runners(self):
+        """
+        Put every runner who is not out on a legal base at the end of a play.
+
+        Runners are advanced independently by time, which can leave two
+        impossible states that _build_base_situation then turns into a lost
+        runner:
+
+        - A batter who is not out but had not quite reached first when the
+          play ended (current_base 0). He is credited with reaching, so he
+          takes first, and any runners he forces move up ahead of him.
+        - Two runners on the same base (a trailing runner caught up to a lead
+          runner who stopped). The trailing runner holds one base back.
+
+        Uses no randomness. Idempotent.
+        """
+        if self.depth == 'homerun':
+            return
+        live = [r for r in self.play_state.runners if not r.is_out]
+        if not live:
+            return
+        starts = self._start_bases
+        by_start = {starts.get(id(r), r.current_base): r for r in live}
+
+        # Lowest base each runner may finish on. The batter must reach first;
+        # a runner is forced up one base only while every base behind him is
+        # held by a runner who is also forced.
+        floors = {}
+        chain = False
+        for base in range(0, 4):
+            runner = by_start.get(base)
+            if base == 0:
+                chain = runner is not None
+                if runner is not None:
+                    floors[id(runner)] = 1
+            elif runner is None:
+                chain = False
+            else:
+                floors[id(runner)] = base + 1 if chain else base
+
+        # Lead runner first: nobody finishes on or past the runner ahead
+        # (any number of runners may score).
+        ahead = None
+        for base in range(3, -1, -1):
+            runner = by_start.get(base)
+            if runner is None:
+                continue
+            final = min(max(runner.current_base, floors[id(runner)]), 4)
+            if ahead is not None and ahead < 4:
+                final = max(min(final, ahead - 1), floors[id(runner)])
+            if final != runner.current_base:
+                runner.current_base = final
+                runner.target_base = min(final + 1, 4)
+                runner.progress = 0.0
+            ahead = final
 
     def _advance_all_runners(self, bases: int):
         """Advance all runners by specified number of bases."""
@@ -1786,6 +1953,12 @@ class fielding():
                     self.defensiveactions.append(f"scores on sac fly")
                 else:
                     self.defensiveactions.append(f"tags to {target_base}")
+                self._record_event(
+                    "tag_up", runner_id=runner.player_id, base=target_base,
+                    fielder=self._fielder_ref(self.fieldingdefender),
+                    to_fielder=self._fielder_ref(receiver),
+                    runner_time=float(total_runner_time), throw_time=float(throw_time),
+                    catch_time=float(catch_time), result="safe")
             elif margin > -0.2:
                 # Close play - add variance to determine outcome
                 # High baserunning reduces risk of bad read
@@ -1802,6 +1975,12 @@ class fielding():
                         self.defensiveactions.append(f"scores on sac fly (close)")
                     else:
                         self.defensiveactions.append(f"tags to {target_base} (close)")
+                    self._record_event(
+                        "tag_up", runner_id=runner.player_id, base=target_base,
+                        fielder=self._fielder_ref(self.fieldingdefender),
+                        to_fielder=self._fielder_ref(receiver),
+                        runner_time=float(total_runner_time), throw_time=float(throw_time),
+                        catch_time=float(catch_time), result="safe", close=True)
                 else:
                     # Runner held or thrown out (for now, just hold)
                     # Could add thrown out logic later

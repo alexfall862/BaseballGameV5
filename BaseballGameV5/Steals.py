@@ -190,7 +190,13 @@ class Steals():
                 if secondbase != None:
                     stealfreqrating = Steals.pull_stealfreq(self.secondbase, self.runnerstrategy.playerstrategy)
                     diceroll = random.random() * 100
-                    if (stealfreqrating > diceroll):
+                    # A runner cannot steal a base that is occupied (the old
+                    # behaviour overwrote the runner on third), and must still
+                    # be on second (an error on a steal of home above may have
+                    # already moved him).
+                    if (stealfreqrating > diceroll
+                            and self.gamestate.game.on_thirdbase is None
+                            and self.gamestate.game.on_secondbase is secondbase):
                         self.gamestate.game.is_stealattempt = True
                         secondbase.energy = max(0, secondbase.energy - 0.5)
                         secondbase.abilitymodifierscore = (math.sqrt(math.sqrt(secondbase.energy)) / 3.16227766)
@@ -234,7 +240,10 @@ class Steals():
                 if firstbase != None:
                     stealfreqrating = Steals.pull_stealfreq(self.firstbase, self.runnerstrategy.playerstrategy)
                     diceroll = random.random() * 100
-                    if (stealfreqrating > diceroll):
+                    # Same rule: second must be empty, and he must still be on first.
+                    if (stealfreqrating > diceroll
+                            and self.gamestate.game.on_secondbase is None
+                            and self.gamestate.game.on_firstbase is firstbase):
                         self.gamestate.game.is_stealattempt = True
                         firstbase.energy = max(0, firstbase.energy - 0.5)
                         firstbase.abilitymodifierscore = (math.sqrt(math.sqrt(firstbase.energy)) / 3.16227766)
@@ -276,7 +285,30 @@ class Steals():
                     pass
         return False
             
+    def _record_attempt(self, kind, baserunner, thrower, baseman):
+        """Replay output only: who the attempt was on. No randomness, never raises."""
+        try:
+            attempts = getattr(self.gamestate, 'baserun_attempts', None)
+            if attempts is None:
+                return
+            game = self.gamestate.game
+            from_base = (1 if baserunner is game.on_firstbase else
+                         2 if baserunner is game.on_secondbase else
+                         3 if baserunner is game.on_thirdbase else None)
+            attempts.append({
+                "kind": kind,
+                "runner_id": getattr(baserunner, 'id', None),
+                "from_base": from_base,
+                "thrower": {"player_id": getattr(thrower, 'id', None),
+                            "position": getattr(thrower, 'lineup', None)},
+                "receiver": {"player_id": getattr(baseman, 'id', None),
+                             "position": getattr(baseman, 'lineup', None)},
+            })
+        except Exception:
+            pass
+
     def pickoff_math(self, pickoffsuccess, baserunner, pitcher, baseman, pickofffreq):
+        Steals._record_attempt(self, "pickoff", baserunner, pitcher, baseman)
         diceroll = random.random() * 100
 
         # Count this attempt against the per-PA cap (MLB disengagement rule analogue)
@@ -329,6 +361,7 @@ class Steals():
             return False, baserunner, error_check[0], error_check[1]
         
     def calc_baserunning_math(self, stealsuccess, stealawareness_max, baserunner, pitcher, catcher, baseman, stealfreq):
+        Steals._record_attempt(self, "steal", baserunner, catcher, baseman)
         bsp = (baserunner.speed - 50)/50
         bbr = (baserunner.baserunning - 50)/50
         brr = (baserunner.basereaction - 50)/50
