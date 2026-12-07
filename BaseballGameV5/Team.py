@@ -340,12 +340,14 @@ class Team():
 
         for defender in defenders:
             defender.fieldingstats.Adder("outs_played", 1)
+            defender.fieldingstats.AddPositionOut(Player.SLOT_TO_POS.get(defender.lineup, defender.lineup))
 
         self.TickInningsPitched()
 
     def TickInningsPitched(self):
         self.currentpitcher.pitchingstats.Adder("outs_pitched", 1)
         self.currentpitcher.fieldingstats.Adder("outs_played", 1)
+        self.currentpitcher.fieldingstats.AddPositionOut("p")
 
     def TickPitcherStamina(self):
         f.TickEnergy(self.baselines, self.currentpitcher)
@@ -362,9 +364,17 @@ class Team():
         Team.InjuryCheck(self)
 
     def AttributeReCalc(self):
+        # Each player's fielding slot is set first so AbilityMod can apply the
+        # familiarity penalty for it. The pitcher is whoever is pitching now
+        # (his lineup is starter / relief / designatedhitter, never a slot).
+        pitcher = self.currentpitcher
         for player in self.battinglist:
-            player.AbilityMod()
-        self.currentpitcher.AbilityMod()
+            if player is pitcher:
+                continue
+            player.set_fielding_slot(Player.SLOT_TO_POS.get(player.lineup), self.baselines)
+            player.AbilityMod(self.baselines)
+        pitcher.set_fielding_slot("p", self.baselines)
+        pitcher.AbilityMod(self.baselines)
 
     def InjuryCheck(self):
         pass

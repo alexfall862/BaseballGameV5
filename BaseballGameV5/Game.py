@@ -619,22 +619,31 @@ class Game():
                         "contact_weak": ps.contact_weak,
                     }
 
-                # FIELDERS: every player who played in the field
+                # FIELDERS: one entry per (player, position) played in the
+                # field, with the outs recorded there. Putouts, assists,
+                # errors and double plays are counted per player, so they go
+                # on the position he played most.
                 if fs.outs_played > 0:
-                    if player.lineup == "designatedhitter" and ps.pitches_thrown > 0:
-                        position_code = "p"
-                    else:
-                        position_code = POSITION_CODE_MAP.get(player.lineup, player.lineup)
-                    fielder_key = f"{pid_str}_{position_code}"
-                    fielders[fielder_key] = {
-                        "team_id": team_id,
-                        "position_code": position_code,
-                        "innings": fs.outs_played // 3,
-                        "putouts": fs.putouts,
-                        "assists": fs.assists,
-                        "errors": fs.throwing_errors + fs.catching_errors,
-                        "double_plays_turned": fs.double_plays_turned,
-                    }
+                    by_pos = {p: n for p, n in fs.outs_by_pos.items() if n > 0}
+                    if not by_pos:
+                        if player.lineup == "designatedhitter" and ps.pitches_thrown > 0:
+                            fallback = "p"
+                        else:
+                            fallback = POSITION_CODE_MAP.get(player.lineup, player.lineup)
+                        by_pos = {fallback: fs.outs_played}
+                    primary = max(by_pos, key=lambda p: (by_pos[p], p))
+                    for position_code, outs in by_pos.items():
+                        is_primary = position_code == primary
+                        fielders[f"{pid_str}_{position_code}"] = {
+                            "team_id": team_id,
+                            "position_code": position_code,
+                            "outs": outs,
+                            "innings": outs // 3,
+                            "putouts": fs.putouts if is_primary else 0,
+                            "assists": fs.assists if is_primary else 0,
+                            "errors": (fs.throwing_errors + fs.catching_errors) if is_primary else 0,
+                            "double_plays_turned": fs.double_plays_turned if is_primary else 0,
+                        }
 
         return {
             "batters": batters,

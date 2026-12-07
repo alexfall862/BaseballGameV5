@@ -112,9 +112,9 @@ class InjuryAdapter:
                     continue
 
                 if hasattr(player, attr_name):
-                    original_value = getattr(player, attr_name)
-                    new_value = original_value * multiplier
-                    setattr(player, attr_name, new_value)
+                    # Stored on the player so the per-action attribute rebuild
+                    # (Player.AbilityMod) keeps applying it.
+                    original_value, new_value = player.apply_injury_multiplier(attr_name, multiplier)
                     applied_effects[attr_name] = {
                         "original": original_value,
                         "modified": new_value,

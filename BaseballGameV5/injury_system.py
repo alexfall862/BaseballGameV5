@@ -153,9 +153,9 @@ class InjurySystem:
             if not attr_name or not hasattr(player, attr_name):
                 continue
 
-            original = getattr(player, attr_name)
-            modified = original * multiplier
-            setattr(player, attr_name, modified)
+            # Stored on the player so the per-action attribute rebuild
+            # (Player.AbilityMod) keeps applying it for the rest of the game.
+            original, modified = player.apply_injury_multiplier(attr_name, multiplier)
 
             applied[attr_name] = {
                 "original": original,

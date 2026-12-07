@@ -15,7 +15,7 @@ import os
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from Player import Player
+from Player import Player, clean_familiarity
 
 
 class PlayerAdapter:
@@ -78,6 +78,8 @@ class PlayerAdapter:
                 team_name=team_name,
                 team_full_name=team_full_name
             )
+            # Positional familiarity: penalty 0..1 per position (missing = 0).
+            player.familiarity_penalty = clean_familiarity(player_data.get("familiarity_penalty"))
             players.append(player)
 
         return players

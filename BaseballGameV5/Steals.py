@@ -149,7 +149,7 @@ class Steals():
                         self.gamestate.game.is_stealattempt = True
                         thirdbase.energy = max(0, thirdbase.energy - 0.5)
                         thirdbase.abilitymodifierscore = (math.sqrt(math.sqrt(thirdbase.energy)) / 3.16227766)
-                        outcome, error_check = Steals.calc_baserunning_math(self, self.gamestate.game.baselines.steal_success, self.gamestate.game.baselines.stealawareness_max, thirdbase, self.gamestate.game.pitchingteam.currentpitcher, self.gamestate.game.pitchingteam.catcher, self.gamestate.game.pitchingteam.thirdbase, stealfreqrating)
+                        outcome, error_check = Steals.calc_baserunning_math(self, self.gamestate.game.baselines.steal_success, self.gamestate.game.baselines.stealawareness_max, thirdbase, self.gamestate.game.pitchingteam.currentpitcher, self.gamestate.game.pitchingteam.catcher, Steals._receiver(self, 4), stealfreqrating, thrower=self.gamestate.game.pitchingteam.currentpitcher)
 
                         if (error_check[0] == True and error_check[1] == True) or error_check[0] == True:
                             self.gamestate.game.error_count+=1
@@ -200,7 +200,7 @@ class Steals():
                         self.gamestate.game.is_stealattempt = True
                         secondbase.energy = max(0, secondbase.energy - 0.5)
                         secondbase.abilitymodifierscore = (math.sqrt(math.sqrt(secondbase.energy)) / 3.16227766)
-                        outcome, error_check = Steals.calc_baserunning_math(self, self.gamestate.game.baselines.steal_success, self.gamestate.game.baselines.stealawareness_max, secondbase, self.gamestate.game.pitchingteam.currentpitcher, self.gamestate.game.pitchingteam.catcher, self.gamestate.game.pitchingteam.secondbase, stealfreqrating)
+                        outcome, error_check = Steals.calc_baserunning_math(self, self.gamestate.game.baselines.steal_success, self.gamestate.game.baselines.stealawareness_max, secondbase, self.gamestate.game.pitchingteam.currentpitcher, self.gamestate.game.pitchingteam.catcher, Steals._receiver(self, 3), stealfreqrating)
 
                         if (error_check[0] == True and error_check[1] == True) or error_check[0] == True:
                             self.gamestate.game.error_count+=1
@@ -247,7 +247,7 @@ class Steals():
                         self.gamestate.game.is_stealattempt = True
                         firstbase.energy = max(0, firstbase.energy - 0.5)
                         firstbase.abilitymodifierscore = (math.sqrt(math.sqrt(firstbase.energy)) / 3.16227766)
-                        outcome, error_check = Steals.calc_baserunning_math(self, self.gamestate.game.baselines.steal_success, self.gamestate.game.baselines.stealawareness_max, firstbase, self.gamestate.game.pitchingteam.currentpitcher, self.gamestate.game.pitchingteam.catcher, self.gamestate.game.pitchingteam.firstbase, stealfreqrating)
+                        outcome, error_check = Steals.calc_baserunning_math(self, self.gamestate.game.baselines.steal_success, self.gamestate.game.baselines.stealawareness_max, firstbase, self.gamestate.game.pitchingteam.currentpitcher, self.gamestate.game.pitchingteam.catcher, Steals._receiver(self, 2), stealfreqrating)
 
                         if (error_check[0] == True and error_check[1] == True) or error_check[0] == True:
                             self.gamestate.game.error_count+=1
@@ -285,6 +285,17 @@ class Steals():
                     pass
         return False
             
+    def _receiver(self, target_base):
+        """Fielder who takes the throw on a steal of ``target_base``: the
+        shortstop at second (second baseman if there is none), the third
+        baseman at third, the catcher at home."""
+        team = self.gamestate.game.pitchingteam
+        if target_base == 2:
+            return getattr(team, 'shortstop', None) or team.secondbase
+        if target_base == 3:
+            return team.thirdbase
+        return team.catcher
+
     def _record_attempt(self, kind, baserunner, thrower, baseman):
         """Replay output only: who the attempt was on. No randomness, never raises."""
         try:
@@ -360,8 +371,11 @@ class Steals():
             self.gamestate.defensiveoutcome = (None, None, None, "failed pickoff", [self.gamestate.game.on_firstbase, self.gamestate.game.on_secondbase, self.gamestate.game.on_thirdbase, self.gamestate.game.current_runners_home], self.errorlist, self.defensiveactions)
             return False, baserunner, error_check[0], error_check[1]
         
-    def calc_baserunning_math(self, stealsuccess, stealawareness_max, baserunner, pitcher, catcher, baseman, stealfreq):
-        Steals._record_attempt(self, "steal", baserunner, catcher, baseman)
+    def calc_baserunning_math(self, stealsuccess, stealawareness_max, baserunner, pitcher, catcher, baseman, stealfreq, thrower=None):
+        """``baseman`` takes the throw at the base being stolen; ``thrower``
+        makes it (the catcher, or the pitcher on a steal of home)."""
+        thrower = thrower or catcher
+        Steals._record_attempt(self, "steal", baserunner, thrower, baseman)
         bsp = (baserunner.speed - 50)/50
         bbr = (baserunner.baserunning - 50)/50
         brr = (baserunner.basereaction - 50)/50
@@ -395,7 +409,9 @@ class Steals():
         diceroll = random.random()
         
         
-        error_check_t, error_check_c,  d_action = Error_Throw_Catch(self, catcher, baseman) #self.gamestate.game.baselines.Throw_Catch(pitcher, baseman) 
+        # (throwing error, catching error): a throwing error lets every runner
+        # move up; a catching error only gives the stealing runner the base.
+        error_check_t, error_check_c, d_action = Error_Throw_Catch(self, thrower, baseman)
         error_check = [error_check_t, error_check_c]
         self.defensiveactions.append(d_action)
         

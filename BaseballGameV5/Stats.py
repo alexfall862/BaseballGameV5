@@ -164,6 +164,12 @@ class FieldingStats():
         self.outs_played = 0  # Store as integer outs
         self.double_plays_turned = 0
         self.passed_balls = 0
+        # Outs in the field per position code ({"ss": 27, "p": 3, ...}), so a
+        # player who plays more than one position is reported at each.
+        self.outs_by_pos = {}
+
+    def AddPositionOut(self, pos):
+        self.outs_by_pos[pos] = self.outs_by_pos.get(pos, 0) + 1
 
     @property
     def innings_played(self):

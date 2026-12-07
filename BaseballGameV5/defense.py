@@ -242,7 +242,9 @@ class TimeCalculator:
         catch_rating = getattr(fielder_player, 'fieldcatch', 50)
         catch_mod = 1.0 - ((catch_rating - 50) * 0.005)
 
-        return base_time * catch_mod
+        # Positional familiarity: an unfamiliar fielder is slower to get rid
+        # of the ball (0 unless the player carries a familiarity penalty).
+        return base_time * catch_mod + getattr(fielder_player, 'fam_transfer_delay', 0.0)
 
     @staticmethod
     def reaction_time(fieldreact: float) -> float:
@@ -673,6 +675,13 @@ class DefenseDecisionTree:
             # Positive margin = defense beats runner
             margin = runner_time - total_defense_time
 
+            # Positional familiarity: an unfamiliar fielder misreads the play,
+            # so he may throw to the wrong base or hold the ball. No draw is
+            # made without a penalty, so unpenalised games are unchanged.
+            sigma = getattr(fielder.player, 'fam_decision_sigma', 0.0)
+            if sigma > 0:
+                margin += random.gauss(0.0, sigma)
+
             # Need positive margin for out
             if margin > DefenseDecisionTree.SAFE_MARGIN and margin > best_margin:
                 best_target = target_base
@@ -842,6 +851,17 @@ class fielding():
     # ------------------------------------------------------------------
     # Replay output helpers (output only, no randomness)
     # ------------------------------------------------------------------
+
+    def _slot(self, player):
+        """Defensive slot name for a fielder. The pitcher's lineup is
+        starter / relief / designatedhitter, so whoever is pitching is
+        mapped to "pitcher" (the key POSITION_SKILL_WEIGHTS, THROW_DISTANCES
+        and BASE_COVERAGE use)."""
+        if player is None:
+            return None
+        if player is self.gamestate.game.pitchingteam.currentpitcher:
+            return "pitcher"
+        return getattr(player, 'lineup', None)
 
     @staticmethod
     def _fielder_ref(player, position=None):
@@ -1045,7 +1065,7 @@ class fielding():
         spd = getattr(fielder, 'speed', 50)
         catch = getattr(fielder, 'fieldcatch', 50)
 
-        position = getattr(fielder, 'lineup', 'pitcher')
+        position = self._slot(fielder) or 'pitcher'
         w_spot, w_react, w_spd, w_catch = self.POSITION_SKILL_WEIGHTS.get(
             position, (0.30, 0.30, 0.20, 0.20)
         )
@@ -1169,7 +1189,7 @@ class fielding():
         # Create fielder state for primary fielder
         if self.fieldingdefender:
             fielder_state = FielderState(
-                position=self.fieldingdefender.lineup,
+                position=self._slot(self.fieldingdefender),
                 player=self.fieldingdefender,
                 has_ball=False,
                 location=self.depth
@@ -1224,10 +1244,8 @@ class fielding():
                 self.defensiveactions.append(d_action)
                 error_on_play = error_throw or error_catch
 
-                # Replay output. Error_Throw_Catch returns (catch error,
-                # throw error) in that order, so `error_throw` here is the
-                # receiver's catching error and `error_catch` the fielder's
-                # throwing error. throw_time is deterministic (no draw).
+                # Replay output. Error_Throw_Catch returns (throwing error,
+                # catching error). throw_time is deterministic (no draw).
                 self._play_clock = total_time
                 self._record_event(
                     "fielded", fielder=self._fielder_ref(self.fieldingdefender))
@@ -1240,7 +1258,7 @@ class fielding():
                     runner_id=getattr(self.gamestate.game.battingteam.currentbatter, 'id', None),
                     throw_time=float(gb_throw_time), is_force=True,
                     result="error" if error_on_play else "out",
-                    error_kind=("throw" if error_catch else "catch") if error_on_play else None)
+                    error_kind=("throw" if error_throw else "catch") if error_on_play else None)
                 self._play_clock = total_time + gb_throw_time
 
             if error_on_play:
@@ -1875,7 +1893,7 @@ class fielding():
 
         # Get the outfielder who caught the ball (will throw home or to base)
         catcher_player = self.gamestate.game.pitchingteam.catcher
-        fielder_pos = self.fieldingdefender.lineup if self.fieldingdefender else "centerfield"
+        fielder_pos = self._slot(self.fieldingdefender) if self.fieldingdefender else "centerfield"
         fielder_throw_power = getattr(self.fieldingdefender, 'throwpower', 50) if self.fieldingdefender else 50
 
         # Sort runners by current base (descending) to evaluate lead runners first
@@ -2177,10 +2195,16 @@ class fielding():
 
 
 def Error_Throw_Catch(self, thrower, catcher):
-    throw, t_action = Error_Catch(self, thrower, catcher)
-    catch, c_action = Error_Throw(self, thrower, catcher)
-    defensiveaction = str(t_action) + " " + str(c_action)
-    return throw, catch, defensiveaction
+    """Throw from ``thrower`` to ``catcher``.
+
+    Returns (throwing_error, catching_error, description). The throw is
+    checked first; a catching error is only possible on a throw that was
+    not already thrown away, so at most one of the two is True."""
+    throw_error, t_action = Error_Throw(self, thrower, catcher)
+    if throw_error:
+        return True, False, str(t_action)
+    catch_error, c_action = Error_Catch(self, thrower, catcher)
+    return False, catch_error, str(t_action) + " " + str(c_action)
 
 def Error_Catch(self, thrower, catcher):
     """

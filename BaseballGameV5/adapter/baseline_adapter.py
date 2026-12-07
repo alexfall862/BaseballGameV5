@@ -167,6 +167,14 @@ class BaselineAdapter:
             "consecutive_pitch_debuff_scale": game_settings.get("consecutive_pitch_debuff_scale", 1.5),
             "battery_iq_weight": game_settings.get("battery_iq_weight", 0.5),
             "arm_angle_familiarity_increment": game_settings.get("arm_angle_familiarity_increment", 1.0),
+            # Positional familiarity (player "familiarity_penalty"): points off
+            # at a full penalty, decision noise (s) and transfer delay (s).
+            "familiarity_points_field": game_settings.get("familiarity_points_field", 25.0),
+            "familiarity_points_throwacc": game_settings.get("familiarity_points_throwacc", 20.0),
+            "familiarity_points_throwpower": game_settings.get("familiarity_points_throwpower", 10.0),
+            "familiarity_points_catcher": game_settings.get("familiarity_points_catcher", 30.0),
+            "familiarity_decision_sigma": game_settings.get("familiarity_decision_sigma", 0.25),
+            "familiarity_transfer_delay": game_settings.get("familiarity_transfer_delay", 0.15),
             "velocity_swing_suppression_max": game_settings.get("velocity_swing_suppression_max", 0.05),
             "control_strike_floor": game_settings.get("control_strike_floor", 0.35),
             "control_strike_ceiling": game_settings.get("control_strike_ceiling", 0.70),

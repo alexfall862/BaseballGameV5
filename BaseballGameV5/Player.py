@@ -1,5 +1,41 @@
 import Stats 
 
+# Attributes AbilityMod rebuilds from their og_ snapshot on every action.
+# An injury multiplier on one of these must be stored, or the next rebuild
+# erases it; anything else (pendurance, energy) is set directly.
+REBUILT_ATTRS = (
+    "contact", "power", "discipline", "eye",
+    "basereaction", "baserunning", "speed",
+    "throwpower", "throwacc", "fieldcatch", "fieldreact", "fieldspot",
+    "catchframe", "catchsequence",
+    "pthrowpower", "pgencontrol", "pickoff", "psequencing",
+)
+
+# Defensive slot (Player.lineup) -> familiarity position code. Pitchers are
+# mapped by the team (the one currently pitching), not by lineup.
+SLOT_TO_POS = {
+    "catcher": "c", "firstbase": "fb", "secondbase": "sb", "thirdbase": "tb",
+    "shortstop": "ss", "leftfield": "lf", "centerfield": "cf", "rightfield": "rf",
+}
+
+# Attributes the familiarity penalty lowers, by which points setting they use.
+# catchframe / catchsequence are lowered only for the catcher.
+FAMILIARITY_FIELD_ATTRS = ("fieldreact", "fieldspot", "fieldcatch")
+FAMILIARITY_CATCHER_ATTRS = ("catchframe", "catchsequence")
+
+
+def clean_familiarity(raw):
+    """{position: penalty 0..1} from the payload; anything malformed is 0."""
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            try:
+                out[str(k)] = max(0.0, min(1.0, float(v)))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
 class Player():
     def __init__(self, pid, ptype, firstname, lastname, handedness, armangle, injuryrisk, durability,
                  contact, power, discipline, eye,
@@ -109,6 +145,20 @@ class Player():
         self.earned_bool = True
         self.on_base_pitcher = None
         self.abilitymodifierscore = 1
+
+        # Injury multipliers that AbilityMod must keep applying ({attr: mult}).
+        self.injury_mult = {}
+
+        # Positional familiarity (API payload "familiarity_penalty"): penalty
+        # 0..1 per position code. fielding_pos / fielding_pen are the slot the
+        # player is fielding right now and its penalty, set by the team before
+        # every AbilityMod; fam_decision_sigma / fam_transfer_delay are the
+        # resulting decision noise and transfer delay read by defense.py.
+        self.familiarity_penalty = {}
+        self.fielding_pos = None
+        self.fielding_pen = 0.0
+        self.fam_decision_sigma = 0.0
+        self.fam_transfer_delay = 0.0
 
 
         self.og_contact = self.contact
@@ -249,40 +299,62 @@ class Player():
             "injurystate": self.injurystate
             }
 
-    def AbilityMod(self):
-        self.contact = round( self.og_contact * self.abilitymodifierscore, 2)
-        self.power = round( self.og_power * self.abilitymodifierscore, 2)
-        self.discipline = round( self.og_discipline * self.abilitymodifierscore, 2)
-        self.eye = round( self.og_eye * self.abilitymodifierscore, 2)
-        self.basereaction = round( self.og_basereaction * self.abilitymodifierscore, 2)
-        self.baserunning = round( self.og_baserunning * self.abilitymodifierscore, 2)
-        self.speed = round( self.og_speed * self.abilitymodifierscore, 2)
-        self.throwpower = round( self.og_throwpower * self.abilitymodifierscore, 2)
-        self.throwacc = round( self.og_throwacc * self.abilitymodifierscore, 2)
-        self.fieldcatch = round( self.og_fieldcatch * self.abilitymodifierscore, 2)
-        self.fieldreact = round( self.og_fieldreact * self.abilitymodifierscore, 2)
-        self.fieldspot = round( self.og_fieldspot * self.abilitymodifierscore, 2)
-        self.catchframe = round( self.og_catchframe * self.abilitymodifierscore, 2)
-        self.catchsequence = round( self.og_catchsequence * self.abilitymodifierscore, 2)
-        self.pthrowpower = round( self.og_pthrowpower * self.abilitymodifierscore, 2)
-        self.pgencontrol = round( self.og_pgencontrol * self.abilitymodifierscore, 2)
-        self.pickoff = round( self.og_pickoff * self.abilitymodifierscore, 2)
-        self.psequencing = round( self.og_psequencing * self.abilitymodifierscore, 2)
-        self.pitch1.pacc = round( self.og_pitch1pacc * self.abilitymodifierscore, 2)
-        self.pitch1.pcntrl = round( self.og_pitch1pcntrl * self.abilitymodifierscore, 2)
-        self.pitch1.pbrk = round( self.og_pitch1pbrk * self.abilitymodifierscore, 2)
-        self.pitch2.pacc = round( self.og_pitch2pacc * self.abilitymodifierscore, 2)
-        self.pitch2.pcntrl = round( self.og_pitch2pcntrl * self.abilitymodifierscore, 2)
-        self.pitch2.pbrk = round( self.og_pitch2pbrk * self.abilitymodifierscore, 2)
-        self.pitch3.pacc = round( self.og_pitch3pacc * self.abilitymodifierscore, 2)
-        self.pitch3.pcntrl = round( self.og_pitch3pcntrl * self.abilitymodifierscore, 2)
-        self.pitch3.pbrk = round( self.og_pitch3pbrk * self.abilitymodifierscore, 2)
-        self.pitch4.pacc = round( self.og_pitch4pacc * self.abilitymodifierscore, 2)
-        self.pitch4.pcntrl = round( self.og_pitch4pcntrl * self.abilitymodifierscore, 2)
-        self.pitch4.pbrk = round( self.og_pitch4pbrk * self.abilitymodifierscore, 2)
-        self.pitch5.pacc = round( self.og_pitch5pacc * self.abilitymodifierscore, 2)
-        self.pitch5.pcntrl = round( self.og_pitch5pcntrl * self.abilitymodifierscore, 2)
-        self.pitch5.pbrk = round( self.og_pitch5pbrk * self.abilitymodifierscore, 2)
+    def apply_injury_multiplier(self, attr, multiplier):
+        """Apply an injury multiplier to one attribute and return (old, new).
+
+        Attributes AbilityMod rebuilds keep the multiplier in injury_mult so
+        it survives every later rebuild; the live value changes now as well,
+        so the rest of the current action already sees it."""
+        original = getattr(self, attr)
+        modified = original * multiplier
+        if attr in REBUILT_ATTRS:
+            self.injury_mult[attr] = self.injury_mult.get(attr, 1.0) * multiplier
+        setattr(self, attr, modified)
+        return original, modified
+
+    def set_fielding_slot(self, pos, baselines=None):
+        """Record the position the player is fielding (familiarity code or
+        None for DH / not fielding) and derive the familiarity effects."""
+        self.fielding_pos = pos
+        pen = float(self.familiarity_penalty.get(pos, 0.0)) if pos else 0.0
+        self.fielding_pen = pen
+        if pen > 0 and baselines is not None:
+            self.fam_decision_sigma = pen * getattr(baselines, "familiarity_decision_sigma", 0.25)
+            self.fam_transfer_delay = pen * getattr(baselines, "familiarity_transfer_delay", 0.15)
+        else:
+            self.fam_decision_sigma = 0.0
+            self.fam_transfer_delay = 0.0
+
+    def AbilityMod(self, baselines=None):
+        """Rebuild live attributes: original x fatigue x injury multipliers,
+        minus the familiarity penalty for the slot being fielded (fielding
+        attributes only; speed, hitting, running and pitching are never
+        touched by familiarity)."""
+        m = self.abilitymodifierscore
+        inj = self.injury_mult
+        for attr in REBUILT_ATTRS:
+            setattr(self, attr, round(getattr(self, "og_" + attr) * m * inj.get(attr, 1.0), 2))
+        for n in range(1, 6):
+            pitch = getattr(self, f"pitch{n}")
+            pitch.pacc = round(getattr(self, f"og_pitch{n}pacc") * m, 2)
+            pitch.pcntrl = round(getattr(self, f"og_pitch{n}pcntrl") * m, 2)
+            pitch.pbrk = round(getattr(self, f"og_pitch{n}pbrk") * m, 2)
+
+        pen = self.fielding_pen
+        if pen > 0:
+            b = baselines
+            field_pts = getattr(b, "familiarity_points_field", 25.0) * pen
+            for attr in FAMILIARITY_FIELD_ATTRS:
+                setattr(self, attr, round(getattr(self, attr) - field_pts, 2))
+            self.throwacc = round(self.throwacc - getattr(b, "familiarity_points_throwacc", 20.0) * pen, 2)
+            # throw_time divides by throwpower, so the penalty may not push
+            # it below 5 (a value already below 5 is left as it is).
+            tp_pts = getattr(b, "familiarity_points_throwpower", 10.0) * pen
+            self.throwpower = round(max(self.throwpower - tp_pts, min(self.throwpower, 5.0)), 2)
+            if self.fielding_pos == "c":
+                c_pts = getattr(b, "familiarity_points_catcher", 30.0) * pen
+                for attr in FAMILIARITY_CATCHER_ATTRS:
+                    setattr(self, attr, round(getattr(self, attr) - c_pts, 2))
 
     class CreatePitch():
         def __init__(self, pitchname, ovr, pacc, pcntrl, pbrk, consist):
