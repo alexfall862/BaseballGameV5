@@ -102,6 +102,25 @@ def test_non_dh_pitcher_uses_p_not_dh():
     assert pit.fielding_pos == "p" and pit.fieldreact == 35.0
 
 
+# ── pitching approach stamina ──────────────────────────────────────────
+
+def _pitcher_with(approach, pendurance):
+    data = {"id": 900, "ptype": "Pitcher", "firstname": "T", "lastname": "P",
+            "pendurance_base": pendurance, "pitching_approach": approach}
+    return PlayerAdapter.adapt(data, defense={}, lineup=[], available_pitchers=[900],
+                               bench=[], starting_pitcher_id=None, team_name="TST")
+
+
+def test_pitching_approach_trades_stamina():
+    assert _pitcher_with("power", 60.0).pendurance == 55.0
+    assert _pitcher_with("location", 60.0).pendurance == 65.0
+    assert _pitcher_with("normal", 60.0).pendurance == 60.0
+    assert _pitcher_with("aggressive", 60.0).pendurance == 60.0
+    assert _pitcher_with("location", 110.0).pendurance == 115.0     # no cap that lowers it
+    assert _pitcher_with("power", 3.0).pendurance == 1.0             # floor
+    assert _pitcher_with("power", 0.5).pendurance == 0.5             # already below the floor
+
+
 # ── injuries survive the rebuild ───────────────────────────────────────
 
 def test_injury_multiplier_survives_every_rebuild_and_composes():

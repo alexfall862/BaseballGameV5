@@ -130,7 +130,7 @@ class PlayerAdapter:
             player_data.get("pitch_hand", "R")
         ]
 
-        return Player(
+        player = Player(
             pid=pid,
             ptype=player_data.get("ptype", "Position"),
             firstname=player_data.get("firstname", "Unknown"),
@@ -222,12 +222,15 @@ class PlayerAdapter:
         )
 
         # Apply pitching approach pendurance modifier at construction
-        # (Fatigue.py reads pendurance directly, so must be applied here)
+        # (Fatigue.py reads pendurance directly, so must be applied here).
+        # This is the stamina half of the trade; the velocity half is
+        # InteractionEngine.phase09_pitching_approach (power +5, location -5).
+        # Not clamped at 99: ratings above 99 exist and must not be lowered.
         approach = player_data.get("pitching_approach", "normal")
         if approach == "power":
-            player.pendurance = max(1, player.pendurance - 5)
+            player.pendurance = max(min(player.pendurance, 1), player.pendurance - 5)
         elif approach == "location":
-            player.pendurance = min(99, player.pendurance + 5)
+            player.pendurance = player.pendurance + 5
 
         return player
 
