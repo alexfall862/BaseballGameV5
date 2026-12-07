@@ -171,9 +171,11 @@ plate appearance ended on it.
 | `scored` | bool | Scored on this action (includes wild pitch / passed ball runs) |
 | `dropped` | bool | Present and true when the runner is neither out, on base nor scored (see below) |
 
-`dropped` exists because the engine does lose runners: a batter who had not
-reached first when a fielding play ended is not placed on base, and a steal of
-an occupied base overwrites the runner who was there.
+`dropped` is a safety net and should not appear. Until 2026-12-06 the engine
+lost runners in two ways (a batter who had not reached first when a fielding
+play ended was not placed on base; a steal of an occupied base overwrote the
+runner there). Both are fixed (`fielding._settle_runners`, and the occupied-base
+check in `Steals.steal_eval`). A `dropped` entry now means a new bug.
 
 ### `Play_Events` — list\|null
 
