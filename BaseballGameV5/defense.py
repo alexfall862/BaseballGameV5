@@ -1254,8 +1254,13 @@ class fielding():
                 fielder_state.has_ball = True
                 self.play_state.ball_holder = fielder_state
 
+                # The batter is the runner who STARTED at home. On a fly ball
+                # with a long hang time _advance_runners_during_flight has
+                # already moved him off base 0, and looking him up by
+                # current_base found nobody: the catch then retired no one.
                 batter_runner = next(
-                    (r for r in self.play_state.runners if r.current_base == 0),
+                    (r for r in self.play_state.runners
+                     if self._start_bases.get(id(r)) == 0),
                     None
                 )
                 if batter_runner:
