@@ -241,3 +241,31 @@ def test_fielders_report_outs_per_position():
         assert key.endswith("_" + f["position_code"])
         assert f["outs"] >= 1 and f["innings"] == f["outs"] // 3
         assert f["position_code"] != "bench"
+
+
+# ── endurance has diminishing returns above the knee ───────────────────
+
+def _energy_after(pendurance, pitches, start=100.0):
+    import Fatigue
+    from types import SimpleNamespace
+    base = SimpleNamespace(energytickcap=1.5, energystep=2)
+    p = SimpleNamespace(pendurance=pendurance, energy=start, abilitymodifierscore=1.0)
+    for _ in range(pitches):
+        Fatigue.TickEnergy(base, p)
+    return p.energy
+
+
+def test_pitch_drain_unchanged_at_or_below_knee():
+    for pend in (30.0, 50.0, 80.0):
+        step = (2 + (1 - pend / 50) * 1.5) * 0.01
+        assert abs(_energy_after(pend, 100) - 100 * (1 - step) ** 100) < 1e-9
+
+
+def test_pitch_drain_flattens_above_knee():
+    # 100 pitches always costs a high-endurance starter most of his tank
+    cost_110 = 100 - _energy_after(110.655, 100)
+    cost_114 = 100 - _energy_after(113.946, 100)
+    assert 58 < cost_114 < cost_110 < 62
+    # more endurance still helps, and drain can never reach zero
+    assert _energy_after(100.0, 100) > _energy_after(90.0, 100) > _energy_after(80.0, 100)
+    assert _energy_after(400.0, 50) < 100
